@@ -2,14 +2,7 @@
   "name": "notas-estudiantes",
   "version": "1.0.0",
   "type": "module",
-  "engines": {
-    "node": ">=22.13"
-  },
-  "scripts": {
-    "start": "node server.js"
-  },
-  "dependencies": {
-    "@libsql/client": "^0.18.0",
-    "express": "^5.1.0"
-  }
+  "engines": { "node": ">=22.13" },
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "@libsql/client": "^0.15.0", "express": "^5.1.0" }
 }
