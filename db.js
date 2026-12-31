@@ -69,6 +69,18 @@ if (!(await todos('PRAGMA table_info(notas)')).some((c) => c.name === 'periodo')
   ], 'write');
 }
 
+// Migración: fecha de publicación y fotos de evidencia
+if (!(await todos('PRAGMA table_info(notas)')).some((c) => c.name === 'publicada')) {
+  await db.batch(['ALTER TABLE notas ADD COLUMN publicada INTEGER', "UPDATE OR IGNORE notas SET periodo=''"], 'write');
+}
+await ejecutar('CREATE TABLE IF NOT EXISTS fotos (id INTEGER PRIMARY KEY, nota_id INTEGER NOT NULL, datos BLOB NOT NULL)');
+
+// Migración: tipo y fecha de la evaluación (la columna periodo guarda el lapso)
+if (!(await todos('PRAGMA table_info(notas)')).some((c) => c.name === 'tipo')) {
+  await db.batch(["ALTER TABLE notas ADD COLUMN tipo TEXT NOT NULL DEFAULT 'Otro'",
+    "ALTER TABLE notas ADD COLUMN fecha TEXT NOT NULL DEFAULT ''"], 'write');
+}
+
 if (!(await uno("SELECT 1 FROM usuarios WHERE rol='docente'"))) {
   const clave = ADMIN_PASSWORD || claveTemporal();
   await ejecutar("INSERT INTO usuarios (usuario,nombre,clave,rol) VALUES ('docente','Docente',?,'docente')", cifrar(clave));
