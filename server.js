@@ -1,22 +1,24 @@
 import express from 'express';
+import PDFDocument from 'pdfkit';
 import { randomBytes, createHash } from 'node:crypto';
-import { db, cifrar, verificar, claveTemporal } from './db.js';
+import { db, todos, uno, ejecutar, cifrar, verificar } from './db.js';
 import { pagina, tablaNotas, esc } from './vistas.js';
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.static('public'));
 app.use(express.urlencoded({ extended: false, limit: '200kb' }));
 
 const hash = (t) => createHash('sha256').update(t).digest('hex');
 const leerToken = (req) => /(?:^|; )sid=([a-f0-9]+)/.exec(req.headers.cookie || '')?.[1];
 
-app.use((req, res, next) => {
+app.use(async (req, res, next) => {
   const origen = req.headers.origin;
   if (req.method === 'POST' && origen && URL.parse(origen)?.host !== req.headers.host)
     return res.status(403).send('Origen no permitido');
   const token = leerToken(req);
-  req.usuario = token && db.prepare(`SELECT u.* FROM sesiones s JOIN usuarios u ON u.id=s.usuario_id
-    WHERE s.token=? AND s.expira>?`).get(hash(token), Date.now());
+  req.usuario = token && await uno(`SELECT u.* FROM sesiones s JOIN usuarios u ON u.id=s.usuario_id
+    WHERE s.token=? AND s.expira>?`, hash(token), Date.now());
   res.set('Cache-Control', 'no-store');
   next();
 });
@@ -26,110 +28,192 @@ const docente = (req, res, next) =>
   req.usuario?.rol === 'docente' ? next() : res.status(403).send('Acceso denegado');
 
 const formEntrar = (error = '') => pagina('Iniciar sesión', `${error && `<p class="error">${error}</p>`}
+<p>¿Eres estudiante y no tienes cuenta? <a href="/registro">Regístrate</a></p>
 <form method="post" class="ficha">
 <label>Usuario <input name="usuario" required autocomplete="username"></label>
 <label>Clave <input name="clave" type="password" required autocomplete="current-password"></label>
 <button>Entrar</button></form>`);
 
 const intentos = new Map();
-app.get('/entrar', (req, res) => res.send(formEntrar()));
-app.post('/entrar', (req, res) => {
+app.get('/entrar', async (req, res) => res.send(formEntrar()));
+app.post('/entrar', async (req, res) => {
   const { usuario = '', clave = '' } = req.body;
   const llave = `${req.ip}|${usuario.toLowerCase()}`;
   const previo = intentos.get(llave);
   const fallos = previo && previo.hasta > Date.now() ? previo : { n: 0, hasta: Date.now() + 15 * 60e3 };
   if (fallos.n >= 5) return res.status(429).send(formEntrar('Demasiados intentos. Espera 15 minutos.'));
 
-  const u = db.prepare('SELECT * FROM usuarios WHERE usuario=?').get(usuario.trim().toLowerCase());
+  const u = await uno('SELECT * FROM usuarios WHERE usuario=?', usuario.trim().toLowerCase());
   if (!u || !verificar(clave, u.clave)) {
     fallos.n++;
     intentos.set(llave, fallos);
     return res.status(401).send(formEntrar('Usuario o clave incorrectos.'));
   }
+  if (u.rol === 'estudiante' && !u.aprobado)
+    return res.status(403).send(formEntrar('Tu registro está esperando la aprobación del docente.'));
   intentos.delete(llave);
   const token = randomBytes(32).toString('hex');
-  db.prepare('DELETE FROM sesiones WHERE expira<?').run(Date.now());
-  db.prepare('INSERT INTO sesiones VALUES (?,?,?)').run(hash(token), u.id, Date.now() + 8 * 3600e3);
+  await ejecutar('DELETE FROM sesiones WHERE expira<?', Date.now());
+  await ejecutar('INSERT INTO sesiones VALUES (?,?,?)', hash(token), u.id, Date.now() + 8 * 3600e3);
   res.cookie('sid', token, { httpOnly: true, sameSite: 'strict', secure: process.env.HTTPS === '1', maxAge: 8 * 3600e3 });
   res.redirect('/');
 });
 
-app.post('/salir', sesion, (req, res) => {
-  db.prepare('DELETE FROM sesiones WHERE token=?').run(hash(leerToken(req)));
+const formRegistro = (mensaje = '') => pagina('Registro de estudiante', `${mensaje}
+<form method="post" class="ficha">
+<label>Cédula (solo números) <input name="usuario" required inputmode="numeric" pattern="[0-9]{6,10}"></label>
+<label>Nombre y apellido <input name="nombre" required maxlength="80"></label>
+<label>Crea tu clave (mínimo 8 caracteres) <input name="clave" type="password" minlength="8" required autocomplete="new-password"></label>
+<button>Registrarme</button></form><p><a href="/entrar">Ya tengo cuenta</a></p>`);
+
+const registros = new Map();
+app.get('/registro', (req, res) => res.send(formRegistro()));
+app.post('/registro', async (req, res) => {
+  const { usuario = '', nombre = '', clave = '' } = req.body;
+  const previo = registros.get(req.ip);
+  const r = previo && previo.hasta > Date.now() ? previo : { n: 0, hasta: Date.now() + 3600e3 };
+  registros.set(req.ip, r);
+  const fallo = (m) => res.status(400).send(formRegistro(`<p class="error">${m}</p>`));
+  if (++r.n > 60) return fallo('Demasiados registros desde esta red. Intenta más tarde.');
+  if (!/^[0-9]{6,10}$/.test(usuario) || !nombre.trim() || nombre.length > 80 || clave.length < 8)
+    return fallo('Revisa la cédula, el nombre y el largo de la clave.');
+  // Solo crea la cuenta o completa una cargada por el docente que no tenga clave
+  const hecho = await ejecutar(`INSERT INTO usuarios (usuario,nombre,clave,rol) VALUES (?,?,?,'estudiante')
+    ON CONFLICT (usuario) DO UPDATE SET clave=excluded.clave, aprobado=0 WHERE usuarios.clave=''`,
+    usuario, nombre.trim(), cifrar(clave));
+  if (!hecho.rowsAffected) return fallo('Esa cédula ya está registrada. Habla con tu docente.');
+  res.send(formRegistro('<p class="aviso">Registro enviado. Podrás entrar cuando el docente lo apruebe.</p>'));
+});
+
+app.post('/salir', sesion, async (req, res) => {
+  await ejecutar('DELETE FROM sesiones WHERE token=?', hash(leerToken(req)));
   res.clearCookie('sid').redirect('/entrar');
 });
 
-const panel = (aviso = '', texto = '') => {
-  const notas = db.prepare(`SELECT n.*, u.nombre FROM notas n JOIN usuarios u ON u.id=n.estudiante_id
-    ORDER BY u.nombre, n.materia, n.evaluacion`).all();
-  const alumnos = db.prepare("SELECT id,usuario,nombre FROM usuarios WHERE rol='estudiante' ORDER BY nombre").all();
+const panel = async (aviso = '', texto = '') => {
+  const notas = await todos(`SELECT n.*, u.nombre FROM notas n JOIN usuarios u ON u.id=n.estudiante_id
+    ORDER BY u.nombre, n.materia, n.evaluacion`);
+  const alumnos = await todos("SELECT id,usuario,nombre,aprobado, clave<>'' AS registrado FROM usuarios WHERE rol='estudiante' ORDER BY nombre");
   return `${aviso}<form method="post" action="/notas" class="ficha">
-<label>Una nota por línea: usuario, nombre, materia, evaluación, nota
-<textarea name="csv" rows="7" required placeholder="mperez, María Pérez, Matemática, Parcial 1, 17">${esc(texto)}</textarea></label>
+<label>Una nota por línea: cédula, nombre, materia, evaluación, nota
+<textarea name="csv" rows="7" required placeholder="28123456, María Pérez, Matemática, Parcial 1, 17">${esc(texto)}</textarea></label>
 <button>Guardar notas</button></form>
 <h2>Notas</h2>${tablaNotas(notas, true)}
-<h2>Estudiantes</h2><div class="tabla"><table>${alumnos.map((a) => `<tr><td>${esc(a.nombre)}</td><td>${esc(a.usuario)}</td>
-<td><form method="post" action="/estudiantes/${a.id}/clave"><button class="enlace">Generar clave nueva</button></form></td></tr>`).join('')}</table></div>`;
+<h2>Estudiantes</h2><div class="tabla"><table>${alumnos.map((a) => {
+  const boton = (accion, texto) => `<form method="post" action="/estudiantes/${a.id}/${accion}"><button class="enlace">${texto}</button></form>`;
+  return `<tr><td>${esc(a.nombre)}</td><td>${esc(a.usuario)}</td>
+<td>${!a.registrado ? 'Sin registrar' : a.aprobado ? 'Activo' : 'Por aprobar'}</td>
+<td>${a.registrado ? (a.aprobado ? '' : boton('aprobar', 'Aprobar')) + boton('restablecer', 'Restablecer registro') : ''}</td></tr>`;
+}).join('')}</table></div><p><a href="/notas.pdf">Descargar todas las notas en PDF</a></p>`;
 };
 
-app.get('/', sesion, (req, res) => {
+app.get('/', sesion, async (req, res) => {
   const u = req.usuario;
-  if (u.rol === 'docente') return res.send(pagina('Panel del docente', panel(), u));
-  const notas = db.prepare('SELECT * FROM notas WHERE estudiante_id=? ORDER BY materia, evaluacion').all(u.id);
-  res.send(pagina(`Notas de ${u.nombre}`, tablaNotas(notas, false), u));
+  if (u.rol === 'docente') return res.send(pagina('Panel del docente', await panel(), u));
+  const notas = await todos('SELECT * FROM notas WHERE estudiante_id=? ORDER BY materia, evaluacion', u.id);
+  res.send(pagina(`Notas de ${u.nombre}`, `${tablaNotas(notas, false)}<p><a href="/notas.pdf">Descargar en PDF</a></p>`, u));
 });
 
-app.post('/notas', sesion, docente, (req, res) => {
+app.post('/notas', sesion, docente, async (req, res) => {
   const texto = req.body.csv || '';
-  const nuevos = [];
   let total = 0;
-  db.exec('BEGIN');
+  const tx = await db.transaction('write');
+  const consulta = async (sql, ...args) => (await tx.execute({ sql, args }));
   try {
-    texto.split('\n').forEach((linea, i) => {
-      if (!linea.trim()) return;
+    for (const [i, linea] of texto.split('\n').entries()) {
+      if (!linea.trim()) continue;
       const campos = linea.split(linea.includes(';') ? ';' : ',').map((c) => c.trim());
       const [usuarioCrudo, nombre, materia, evaluacion, valor] = campos;
       const nota = Number(valor?.replace(',', '.'));
       if (campos.length !== 5 || campos.some((c) => !c) || !(nota >= 0 && nota <= 20))
         throw new Error(`Línea ${i + 1}: se esperan 5 datos y una nota entre 0 y 20.`);
       const usuario = usuarioCrudo.toLowerCase();
-      let u = db.prepare('SELECT id,rol FROM usuarios WHERE usuario=?').get(usuario);
+      let u = (await consulta('SELECT id,rol FROM usuarios WHERE usuario=?', usuario)).rows[0];
       if (u?.rol === 'docente') throw new Error(`Línea ${i + 1}: ese usuario es del docente.`);
       if (!u) {
-        const clave = claveTemporal();
-        const r = db.prepare("INSERT INTO usuarios (usuario,nombre,clave,rol) VALUES (?,?,?,'estudiante')")
-          .run(usuario, nombre, cifrar(clave));
+        const r = await consulta("INSERT INTO usuarios (usuario,nombre,clave,rol) VALUES (?,?,'','estudiante')",
+          usuario, nombre);
         u = { id: r.lastInsertRowid };
-        nuevos.push(`${usuario}: ${clave}`);
       }
-      db.prepare(`INSERT INTO notas (estudiante_id,materia,evaluacion,nota) VALUES (?,?,?,?)
-        ON CONFLICT (estudiante_id,materia,evaluacion) DO UPDATE SET nota=excluded.nota`)
-        .run(u.id, materia, evaluacion, nota);
+      await consulta(`INSERT INTO notas (estudiante_id,materia,evaluacion,nota) VALUES (?,?,?,?)
+        ON CONFLICT (estudiante_id,materia,evaluacion) DO UPDATE SET nota=excluded.nota`, u.id, materia, evaluacion, nota);
       total++;
-    });
-    db.exec('COMMIT');
+    }
+    await tx.commit();
   } catch (e) {
-    db.exec('ROLLBACK');
+    await tx.rollback();
     return res.status(400).send(pagina('Panel del docente',
-      panel(`<p class="error">No se guardó nada. ${esc(e.message)}</p>`, texto), req.usuario));
+      await panel(`<p class="error">No se guardó nada. ${esc(e.message)}</p>`, texto), req.usuario));
   }
-  const aviso = `<p class="aviso">Notas guardadas: ${total}.</p>${nuevos.length
-    ? `<p>Copia estas claves ahora, no se volverán a mostrar:</p><pre>${esc(nuevos.join('\n'))}</pre>` : ''}`;
-  res.send(pagina('Panel del docente', panel(aviso), req.usuario));
+  const aviso = `<p class="aviso">Notas guardadas: ${total}.</p>`;
+  res.send(pagina('Panel del docente', await panel(aviso), req.usuario));
 });
 
-app.post('/notas/:id/borrar', sesion, docente, (req, res) => {
-  db.prepare('DELETE FROM notas WHERE id=?').run(Number(req.params.id));
+app.post('/notas/:id/borrar', sesion, docente, async (req, res) => {
+  await ejecutar('DELETE FROM notas WHERE id=?', Number(req.params.id));
   res.redirect('/');
 });
 
-app.post('/estudiantes/:id/clave', sesion, docente, (req, res) => {
-  const a = db.prepare("SELECT * FROM usuarios WHERE id=? AND rol='estudiante'").get(Number(req.params.id));
-  if (!a) return res.sendStatus(404);
-  const clave = claveTemporal();
-  db.prepare('UPDATE usuarios SET clave=? WHERE id=?').run(cifrar(clave), a.id);
-  db.prepare('DELETE FROM sesiones WHERE usuario_id=?').run(a.id);
-  res.send(pagina('Panel del docente', panel(`<p class="aviso">Clave nueva de ${esc(a.usuario)}: <code>${clave}</code></p>`), req.usuario));
+app.post('/estudiantes/:id/aprobar', sesion, docente, async (req, res) => {
+  await ejecutar("UPDATE usuarios SET aprobado=1 WHERE id=? AND rol='estudiante' AND clave<>''", Number(req.params.id));
+  res.redirect('/');
+});
+
+app.post('/estudiantes/:id/restablecer', sesion, docente, async (req, res) => {
+  const id = Number(req.params.id);
+  await ejecutar("UPDATE usuarios SET clave='', aprobado=0 WHERE id=? AND rol='estudiante'", id);
+  await ejecutar("DELETE FROM sesiones WHERE usuario_id=? AND usuario_id IN (SELECT id FROM usuarios WHERE rol='estudiante')", id);
+  res.redirect('/');
+});
+
+const buscarNota = (id) => uno('SELECT n.*, u.nombre FROM notas n JOIN usuarios u ON u.id=n.estudiante_id WHERE n.id=?', Number(id));
+const formNota = (n, error = '') => `${error}<p>${esc(n.nombre)}</p><form method="post" class="ficha">
+<label>Materia <input name="materia" required value="${esc(n.materia)}"></label>
+<label>Evaluación <input name="evaluacion" required value="${esc(n.evaluacion)}"></label>
+<label>Nota (0 a 20) <input name="nota" type="number" min="0" max="20" step="0.01" required value="${n.nota}"></label>
+<button>Guardar cambios</button></form>`;
+
+app.get('/notas/:id/editar', sesion, docente, async (req, res) => {
+  const n = await buscarNota(req.params.id);
+  if (!n) return res.sendStatus(404);
+  res.send(pagina('Editar nota', formNota(n), req.usuario));
+});
+
+app.post('/notas/:id/editar', sesion, docente, async (req, res) => {
+  const n = await buscarNota(req.params.id);
+  if (!n) return res.sendStatus(404);
+  const { materia = '', evaluacion = '', nota = '' } = req.body;
+  const valor = Number(nota.replace(',', '.'));
+  const fallo = (m) => res.status(400).send(pagina('Editar nota', formNota(n, `<p class="error">${m}</p>`), req.usuario));
+  if (!materia.trim() || !evaluacion.trim() || !nota.trim() || !(valor >= 0 && valor <= 20))
+    return fallo('Completa los datos con una nota entre 0 y 20.');
+  try {
+    await ejecutar('UPDATE notas SET materia=?, evaluacion=?, nota=? WHERE id=?', materia.trim(), evaluacion.trim(), valor, n.id);
+  } catch {
+    return fallo('No se pudo guardar. Revisa que ese estudiante no tenga otra nota con la misma materia y evaluación.');
+  }
+  res.redirect('/');
+});
+
+app.get('/notas.pdf', sesion, async (req, res) => {
+  const u = req.usuario;
+  const esDocente = u.rol === 'docente';
+  const notas = await todos(`SELECT n.*, u.nombre, u.usuario FROM notas n JOIN usuarios u ON u.id=n.estudiante_id
+    ${esDocente ? '' : 'WHERE u.id=?'} ORDER BY u.nombre, n.materia, n.evaluacion`, ...(esDocente ? [] : [u.id]));
+  const pdf = new PDFDocument({ size: 'LETTER', margin: 50 });
+  res.attachment('notas.pdf');
+  pdf.pipe(res);
+  pdf.fontSize(18).text('Reporte de notas').fontSize(10).text(new Date().toLocaleDateString('es-VE', { timeZone: 'America/Caracas' }));
+  let actual;
+  for (const n of notas) {
+    if (n.estudiante_id !== actual) {
+      actual = n.estudiante_id;
+      pdf.moveDown().fontSize(13).text(`${n.nombre} (${n.usuario})`).moveDown(0.3);
+    }
+    pdf.fontSize(11).text(`${n.materia}, ${n.evaluacion}: ${n.nota}`);
+  }
+  if (!notas.length) pdf.moveDown().text('Todavía no hay notas cargadas.');
+  pdf.end();
 });
 
 const formClave = (mensaje = '') => `${mensaje}<form method="post" class="ficha">
@@ -137,13 +221,13 @@ const formClave = (mensaje = '') => `${mensaje}<form method="post" class="ficha"
 <label>Clave nueva (mínimo 8 caracteres) <input name="nueva" type="password" minlength="8" required></label>
 <button>Cambiar clave</button></form>`;
 
-app.get('/clave', sesion, (req, res) => res.send(pagina('Cambiar clave', formClave(), req.usuario)));
-app.post('/clave', sesion, (req, res) => {
+app.get('/clave', sesion, async (req, res) => res.send(pagina('Cambiar clave', formClave(), req.usuario)));
+app.post('/clave', sesion, async (req, res) => {
   const { actual = '', nueva = '' } = req.body;
   const ok = nueva.length >= 8 && verificar(actual, req.usuario.clave);
   if (ok) {
-    db.prepare('UPDATE usuarios SET clave=? WHERE id=?').run(cifrar(nueva), req.usuario.id);
-    db.prepare('DELETE FROM sesiones WHERE usuario_id=? AND token<>?').run(req.usuario.id, hash(leerToken(req)));
+    await ejecutar('UPDATE usuarios SET clave=? WHERE id=?', cifrar(nueva), req.usuario.id);
+    await ejecutar('DELETE FROM sesiones WHERE usuario_id=? AND token<>?', req.usuario.id, hash(leerToken(req)));
   }
   res.send(pagina('Cambiar clave', formClave(ok ? '<p class="aviso">Clave cambiada.</p>'
     : '<p class="error">Revisa la clave actual y el largo de la nueva.</p>'), req.usuario));

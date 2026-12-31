@@ -1,9 +1,15 @@
-import { DatabaseSync } from 'node:sqlite';
+import { createClient } from '@libsql/client';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 
-export const db = new DatabaseSync('notas.db');
-db.exec(`
-PRAGMA foreign_keys = ON;
+const { TURSO_DATABASE_URL, TURSO_AUTH_TOKEN, RENDER, ADMIN_PASSWORD } = process.env;
+if (RENDER && !TURSO_DATABASE_URL) throw new Error('Falta TURSO_DATABASE_URL');
+export const db = createClient({ url: TURSO_DATABASE_URL || 'file:notas.db', authToken: TURSO_AUTH_TOKEN });
+
+export const todos = async (sql, ...args) => (await db.execute({ sql, args })).rows;
+export const uno = async (sql, ...args) => (await todos(sql, ...args))[0];
+export const ejecutar = (sql, ...args) => db.execute({ sql, args });
+
+await db.executeMultiple(`
 CREATE TABLE IF NOT EXISTS usuarios (
   id INTEGER PRIMARY KEY, usuario TEXT UNIQUE NOT NULL, nombre TEXT NOT NULL,
   clave TEXT NOT NULL, rol TEXT NOT NULL CHECK (rol IN ('docente','estudiante'))
@@ -26,14 +32,23 @@ export const cifrar = (clave) => {
   return `${sal}:${scryptSync(clave, sal, 64).toString('hex')}`;
 };
 export const verificar = (clave, guardada) => {
+  if (!guardada) return false;
   const [sal, hash] = guardada.split(':');
   return timingSafeEqual(scryptSync(clave, sal, 64), Buffer.from(hash, 'hex'));
 };
 export const claveTemporal = () => randomBytes(6).toString('base64url');
 
-if (!db.prepare("SELECT 1 FROM usuarios WHERE rol='docente'").get()) {
-  const clave = process.env.ADMIN_PASSWORD || claveTemporal();
-  db.prepare("INSERT INTO usuarios (usuario,nombre,clave,rol) VALUES ('docente','Docente',?,'docente')")
-    .run(cifrar(clave));
+// Migración: las cuentas con clave temporal pasan a registrarse por su cuenta
+if (!(await todos('PRAGMA table_info(usuarios)')).some((c) => c.name === 'aprobado')) {
+  await db.batch([
+    'ALTER TABLE usuarios ADD COLUMN aprobado INTEGER NOT NULL DEFAULT 0',
+    "UPDATE usuarios SET clave='' WHERE rol='estudiante'",
+    "DELETE FROM sesiones WHERE usuario_id IN (SELECT id FROM usuarios WHERE rol='estudiante')",
+  ], 'write');
+}
+
+if (!(await uno("SELECT 1 FROM usuarios WHERE rol='docente'"))) {
+  const clave = ADMIN_PASSWORD || claveTemporal();
+  await ejecutar("INSERT INTO usuarios (usuario,nombre,clave,rol) VALUES ('docente','Docente',?,'docente')", cifrar(clave));
   console.log(`Cuenta creada. Usuario: docente  Clave: ${clave}`);
 }

@@ -17,6 +17,6 @@ export const tablaNotas = (notas, docente) => {
 ${notas.map((n) => `<tr>${docente ? `<td>${esc(n.nombre)}</td>` : ''}
 <td>${esc(n.materia)}</td><td>${esc(n.evaluacion)}</td>
 <td class="nota ${n.nota < 10 ? 'baja' : ''}">${n.nota}</td>
-${docente ? `<td><form method="post" action="/notas/${n.id}/borrar"><button class="enlace">Borrar</button></form></td>` : ''}</tr>`).join('')}
+${docente ? `<td><a href="/notas/${n.id}/editar">Editar</a> <form method="post" action="/notas/${n.id}/borrar" style="display:inline"><button class="enlace">Borrar</button></form></td>` : ''}</tr>`).join('')}
 </table></div>`;
 };
