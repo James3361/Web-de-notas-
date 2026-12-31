@@ -1,0 +1,22 @@
+export const esc = (v) => String(v).replace(/[&<>"']/g, (c) =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+export const pagina = (titulo, cuerpo, usuario) => `<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(titulo)}</title><link rel="stylesheet" href="/estilo.css"></head><body>
+<header><strong>Libreta de notas</strong>${usuario ? `<nav>
+<a href="/">Inicio</a><a href="/clave">Cambiar clave</a>
+<form method="post" action="/salir"><button class="enlace">Salir</button></form></nav>` : ''}</header>
+<main><h1>${esc(titulo)}</h1>${cuerpo}</main></body></html>`;
+
+export const tablaNotas = (notas, docente) => {
+  if (!notas.length) return '<p>Todavía no hay notas cargadas.</p>';
+  return `<div class="tabla"><table><tr>${docente ? '<th>Estudiante</th>' : ''}
+<th>Materia</th><th>Evaluación</th><th>Nota</th>${docente ? '<th></th>' : ''}</tr>
+${notas.map((n) => `<tr>${docente ? `<td>${esc(n.nombre)}</td>` : ''}
+<td>${esc(n.materia)}</td><td>${esc(n.evaluacion)}</td>
+<td class="nota ${n.nota < 10 ? 'baja' : ''}">${n.nota}</td>
+${docente ? `<td><form method="post" action="/notas/${n.id}/borrar"><button class="enlace">Borrar</button></form></td>` : ''}</tr>`).join('')}
+</table></div>`;
+};
