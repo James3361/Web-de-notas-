@@ -47,6 +47,12 @@ if (!(await todos('PRAGMA table_info(usuarios)')).some((c) => c.name === 'aproba
   ], 'write');
 }
 
+// Recuperación: con RESTABLECER_DOCENTE=1 la clave del docente pasa a ser ADMIN_PASSWORD
+if (process.env.RESTABLECER_DOCENTE === '1' && ADMIN_PASSWORD) {
+  await ejecutar("UPDATE usuarios SET clave=? WHERE rol='docente'", cifrar(ADMIN_PASSWORD));
+  console.log('Clave del docente restablecida. Quita RESTABLECER_DOCENTE.');
+}
+
 if (!(await uno("SELECT 1 FROM usuarios WHERE rol='docente'"))) {
   const clave = ADMIN_PASSWORD || claveTemporal();
   await ejecutar("INSERT INTO usuarios (usuario,nombre,clave,rol) VALUES ('docente','Docente',?,'docente')", cifrar(clave));

@@ -3,7 +3,7 @@
     npm install
     ADMIN_PASSWORD='una-clave-larga' npm start
 
-Los estudiantes se registran en /registro con su cédula y el docente los aprueba.
+Los estudiantes se registran en /registro con su cédula.
 
 Abre http://localhost:3000 y entra con el usuario `docente`. Requiere Node 22.13 o superior.
 Si no defines ADMIN_PASSWORD, la clave se imprime en la consola la primera vez.

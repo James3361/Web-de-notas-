@@ -49,8 +49,6 @@ app.post('/entrar', async (req, res) => {
     intentos.set(llave, fallos);
     return res.status(401).send(formEntrar('Usuario o clave incorrectos.'));
   }
-  if (u.rol === 'estudiante' && !u.aprobado)
-    return res.status(403).send(formEntrar('Tu registro está esperando la aprobación del docente.'));
   intentos.delete(llave);
   const token = randomBytes(32).toString('hex');
   await ejecutar('DELETE FROM sesiones WHERE expira<?', Date.now());
@@ -82,7 +80,7 @@ app.post('/registro', async (req, res) => {
     ON CONFLICT (usuario) DO UPDATE SET clave=excluded.clave, aprobado=0 WHERE usuarios.clave=''`,
     usuario, nombre.trim(), cifrar(clave));
   if (!hecho.rowsAffected) return fallo('Esa cédula ya está registrada. Habla con tu docente.');
-  res.send(formRegistro('<p class="aviso">Registro enviado. Podrás entrar cuando el docente lo apruebe.</p>'));
+  res.send(formRegistro('<p class="aviso">Cuenta creada. <a href="/entrar">Inicia sesión</a>.</p>'));
 });
 
 app.post('/salir', sesion, async (req, res) => {
@@ -102,8 +100,8 @@ const panel = async (aviso = '', texto = '') => {
 <h2>Estudiantes</h2><div class="tabla"><table>${alumnos.map((a) => {
   const boton = (accion, texto) => `<form method="post" action="/estudiantes/${a.id}/${accion}"><button class="enlace">${texto}</button></form>`;
   return `<tr><td>${esc(a.nombre)}</td><td>${esc(a.usuario)}</td>
-<td>${!a.registrado ? 'Sin registrar' : a.aprobado ? 'Activo' : 'Por aprobar'}</td>
-<td>${a.registrado ? (a.aprobado ? '' : boton('aprobar', 'Aprobar')) + boton('restablecer', 'Restablecer registro') : ''}</td></tr>`;
+<td>${a.registrado ? 'Activo' : 'Sin registrar'}</td>
+<td>${a.registrado ? boton('restablecer', 'Restablecer registro') : ''}</td></tr>`;
 }).join('')}</table></div><p><a href="/notas.pdf">Descargar todas las notas en PDF</a></p>`;
 };
 
@@ -151,11 +149,6 @@ app.post('/notas', sesion, docente, async (req, res) => {
 
 app.post('/notas/:id/borrar', sesion, docente, async (req, res) => {
   await ejecutar('DELETE FROM notas WHERE id=?', Number(req.params.id));
-  res.redirect('/');
-});
-
-app.post('/estudiantes/:id/aprobar', sesion, docente, async (req, res) => {
-  await ejecutar("UPDATE usuarios SET aprobado=1 WHERE id=? AND rol='estudiante' AND clave<>''", Number(req.params.id));
   res.redirect('/');
 });
 
