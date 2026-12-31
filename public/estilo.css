@@ -13,3 +13,16 @@ button{font:inherit;padding:.55rem 1rem;border:0;background:var(--azul);color:va
 td,th{text-align:left;padding:.45rem .6rem;border-bottom:1px solid var(--raya)}
 .nota{font:bold 1.15rem Georgia,serif;color:var(--azul)}.baja,.error{color:var(--rojo)}
 pre{overflow-x:auto;border:1px dashed var(--raya);padding:.8rem}
+.acceso{max-width:26rem;margin:auto}
+.acceso>input{position:absolute;opacity:0}
+.pestanas{display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid var(--raya)}
+.pestanas label{display:block;text-align:center;padding:.7rem;cursor:pointer;border-bottom:3px solid transparent}
+#v-entrar:checked~.pestanas label[for=v-entrar],#v-registro:checked~.pestanas label[for=v-registro]{border-color:var(--azul);font-weight:700}
+#v-entrar:focus-visible~.pestanas label[for=v-entrar],#v-registro:focus-visible~.pestanas label[for=v-registro]{outline:2px solid var(--azul)}
+.ventana{overflow:hidden}
+.riel{display:flex;width:200%;transition:transform .4s ease}
+.riel section{width:50%;box-sizing:border-box;padding:1rem .25rem;transition:visibility .4s}
+.riel section:last-child,#v-registro:checked~.ventana section:first-child{visibility:hidden}
+#v-registro:checked~.ventana .riel{transform:translateX(-50%)}
+#v-registro:checked~.ventana section:last-child{visibility:visible}
+@media (prefers-reduced-motion:reduce){.riel,.riel section{transition:none}}

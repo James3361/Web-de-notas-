@@ -53,6 +53,22 @@ if (process.env.RESTABLECER_DOCENTE === '1' && ADMIN_PASSWORD) {
   console.log('Clave del docente restablecida. Quita RESTABLECER_DOCENTE.');
 }
 
+// Migración: período, código y U.C.
+if (!(await todos('PRAGMA table_info(notas)')).some((c) => c.name === 'periodo')) {
+  await db.batch([
+    `CREATE TABLE notas_nueva (
+      id INTEGER PRIMARY KEY,
+      estudiante_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+      materia TEXT NOT NULL, evaluacion TEXT NOT NULL,
+      nota REAL NOT NULL CHECK (nota BETWEEN 0 AND 20),
+      periodo TEXT NOT NULL DEFAULT '', codigo TEXT NOT NULL DEFAULT '', uc INTEGER NOT NULL DEFAULT 0,
+      UNIQUE (estudiante_id, periodo, materia, evaluacion))`,
+    'INSERT INTO notas_nueva (id,estudiante_id,materia,evaluacion,nota) SELECT id,estudiante_id,materia,evaluacion,nota FROM notas',
+    'DROP TABLE notas',
+    'ALTER TABLE notas_nueva RENAME TO notas',
+  ], 'write');
+}
+
 if (!(await uno("SELECT 1 FROM usuarios WHERE rol='docente'"))) {
   const clave = ADMIN_PASSWORD || claveTemporal();
   await ejecutar("INSERT INTO usuarios (usuario,nombre,clave,rol) VALUES ('docente','Docente',?,'docente')", cifrar(clave));

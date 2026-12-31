@@ -1,8 +1,8 @@
 import express from 'express';
-import PDFDocument from 'pdfkit';
+import { reportePDF } from './reporte.js';
 import { randomBytes, createHash } from 'node:crypto';
 import { db, todos, uno, ejecutar, cifrar, verificar } from './db.js';
-import { pagina, tablaNotas, esc } from './vistas.js';
+import { pagina, tablaNotas, esc, ESCALA } from './vistas.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -27,12 +27,24 @@ const sesion = (req, res, next) => (req.usuario ? next() : res.redirect('/entrar
 const docente = (req, res, next) =>
   req.usuario?.rol === 'docente' ? next() : res.status(403).send('Acceso denegado');
 
-const formEntrar = (error = '') => pagina('Iniciar sesión', `${error && `<p class="error">${error}</p>`}
-<p>¿Eres estudiante y no tienes cuenta? <a href="/registro">Regístrate</a></p>
-<form method="post" class="ficha">
-<label>Usuario <input name="usuario" required autocomplete="username"></label>
+const acceso = (vista, avisoEntrar = '', avisoRegistro = '') => pagina('Acceso de estudiantes y docente', `
+<div class="acceso">
+<input type="radio" name="vista" id="v-entrar" ${vista === 'entrar' ? 'checked' : ''}>
+<input type="radio" name="vista" id="v-registro" ${vista === 'registro' ? 'checked' : ''}>
+<div class="pestanas"><label for="v-entrar">Iniciar sesión</label><label for="v-registro">Registro</label></div>
+<div class="ventana"><div class="riel">
+<section>${avisoEntrar}<form method="post" action="/entrar" class="ficha">
+<label>Cédula o usuario <input name="usuario" required autocomplete="username"></label>
 <label>Clave <input name="clave" type="password" required autocomplete="current-password"></label>
-<button>Entrar</button></form>`);
+<button>Entrar</button></form></section>
+<section>${avisoRegistro}<form method="post" action="/registro" class="ficha">
+<label>Cédula (solo números) <input name="usuario" required inputmode="numeric" pattern="[0-9]{6,10}"></label>
+<label>Nombre y apellido <input name="nombre" required maxlength="80"></label>
+<label>Crea tu clave (mínimo 8 caracteres) <input name="clave" type="password" minlength="8" required autocomplete="new-password"></label>
+<button>Registrarme</button></form></section>
+</div></div></div>`);
+const formEntrar = (error = '') => acceso('entrar', error && `<p class="error">${error}</p>`);
+const formRegistro = (mensaje = '') => acceso('registro', '', mensaje);
 
 const intentos = new Map();
 app.get('/entrar', async (req, res) => res.send(formEntrar()));
@@ -56,13 +68,6 @@ app.post('/entrar', async (req, res) => {
   res.cookie('sid', token, { httpOnly: true, sameSite: 'strict', secure: process.env.HTTPS === '1', maxAge: 8 * 3600e3 });
   res.redirect('/');
 });
-
-const formRegistro = (mensaje = '') => pagina('Registro de estudiante', `${mensaje}
-<form method="post" class="ficha">
-<label>Cédula (solo números) <input name="usuario" required inputmode="numeric" pattern="[0-9]{6,10}"></label>
-<label>Nombre y apellido <input name="nombre" required maxlength="80"></label>
-<label>Crea tu clave (mínimo 8 caracteres) <input name="clave" type="password" minlength="8" required autocomplete="new-password"></label>
-<button>Registrarme</button></form><p><a href="/entrar">Ya tengo cuenta</a></p>`);
 
 const registros = new Map();
 app.get('/registro', (req, res) => res.send(formRegistro()));
@@ -93,8 +98,8 @@ const panel = async (aviso = '', texto = '') => {
     ORDER BY u.nombre, n.materia, n.evaluacion`);
   const alumnos = await todos("SELECT id,usuario,nombre,aprobado, clave<>'' AS registrado FROM usuarios WHERE rol='estudiante' ORDER BY nombre");
   return `${aviso}<form method="post" action="/notas" class="ficha">
-<label>Una nota por línea: cédula, nombre, materia, evaluación, nota
-<textarea name="csv" rows="7" required placeholder="28123456, María Pérez, Matemática, Parcial 1, 17">${esc(texto)}</textarea></label>
+<label>Una nota por línea: cédula, nombre, materia, evaluación, nota, período, código, U.C (los tres últimos van juntos y son opcionales)
+<textarea name="csv" rows="7" required placeholder="28123456, María Pérez, Matemática, Parcial 1, 17, 2026-2, IM1421, 5">${esc(texto)}</textarea></label>
 <button>Guardar notas</button></form>
 <h2>Notas</h2>${tablaNotas(notas, true)}
 <h2>Estudiantes</h2><div class="tabla"><table>${alumnos.map((a) => {
@@ -121,10 +126,11 @@ app.post('/notas', sesion, docente, async (req, res) => {
     for (const [i, linea] of texto.split('\n').entries()) {
       if (!linea.trim()) continue;
       const campos = linea.split(linea.includes(';') ? ';' : ',').map((c) => c.trim());
-      const [usuarioCrudo, nombre, materia, evaluacion, valor] = campos;
+      const [usuarioCrudo, nombre, materia, evaluacion, valor, periodo = '', codigo = '', ucTexto = '0'] = campos;
+      const uc = Number(ucTexto);
       const nota = Number(valor?.replace(',', '.'));
-      if (campos.length !== 5 || campos.some((c) => !c) || !(nota >= 0 && nota <= 20))
-        throw new Error(`Línea ${i + 1}: se esperan 5 datos y una nota entre 0 y 20.`);
+      if (![5, 8].includes(campos.length) || campos.some((c) => !c) || !(nota >= 0 && nota <= ESCALA.maxima) || !(Number.isInteger(uc) && uc >= 0))
+        throw new Error(`Línea ${i + 1}: se esperan 5 u 8 datos y una nota entre 0 y ${ESCALA.maxima}.`);
       const usuario = usuarioCrudo.toLowerCase();
       let u = (await consulta('SELECT id,rol FROM usuarios WHERE usuario=?', usuario)).rows[0];
       if (u?.rol === 'docente') throw new Error(`Línea ${i + 1}: ese usuario es del docente.`);
@@ -133,8 +139,8 @@ app.post('/notas', sesion, docente, async (req, res) => {
           usuario, nombre);
         u = { id: r.lastInsertRowid };
       }
-      await consulta(`INSERT INTO notas (estudiante_id,materia,evaluacion,nota) VALUES (?,?,?,?)
-        ON CONFLICT (estudiante_id,materia,evaluacion) DO UPDATE SET nota=excluded.nota`, u.id, materia, evaluacion, nota);
+      await consulta(`INSERT INTO notas (estudiante_id,materia,evaluacion,nota,periodo,codigo,uc) VALUES (?,?,?,?,?,?,?)
+        ON CONFLICT (estudiante_id,periodo,materia,evaluacion) DO UPDATE SET nota=excluded.nota, codigo=excluded.codigo, uc=excluded.uc`, u.id, materia, evaluacion, nota, periodo, codigo, uc);
       total++;
     }
     await tx.commit();
@@ -163,7 +169,10 @@ const buscarNota = (id) => uno('SELECT n.*, u.nombre FROM notas n JOIN usuarios 
 const formNota = (n, error = '') => `${error}<p>${esc(n.nombre)}</p><form method="post" class="ficha">
 <label>Materia <input name="materia" required value="${esc(n.materia)}"></label>
 <label>Evaluación <input name="evaluacion" required value="${esc(n.evaluacion)}"></label>
-<label>Nota (0 a 20) <input name="nota" type="number" min="0" max="20" step="0.01" required value="${n.nota}"></label>
+<label>Período <input name="periodo" value="${esc(n.periodo)}"></label>
+<label>Código <input name="codigo" value="${esc(n.codigo)}"></label>
+<label>U.C <input name="uc" type="number" min="0" step="1" value="${n.uc}"></label>
+<label>Nota (0 a ${ESCALA.maxima}) <input name="nota" type="number" min="0" max="${ESCALA.maxima}" step="0.01" required value="${n.nota}"></label>
 <button>Guardar cambios</button></form>`;
 
 app.get('/notas/:id/editar', sesion, docente, async (req, res) => {
@@ -175,13 +184,13 @@ app.get('/notas/:id/editar', sesion, docente, async (req, res) => {
 app.post('/notas/:id/editar', sesion, docente, async (req, res) => {
   const n = await buscarNota(req.params.id);
   if (!n) return res.sendStatus(404);
-  const { materia = '', evaluacion = '', nota = '' } = req.body;
+  const { materia = '', evaluacion = '', nota = '', periodo = '', codigo = '', uc = '0' } = req.body;
   const valor = Number(nota.replace(',', '.'));
   const fallo = (m) => res.status(400).send(pagina('Editar nota', formNota(n, `<p class="error">${m}</p>`), req.usuario));
-  if (!materia.trim() || !evaluacion.trim() || !nota.trim() || !(valor >= 0 && valor <= 20))
-    return fallo('Completa los datos con una nota entre 0 y 20.');
+  if (!materia.trim() || !evaluacion.trim() || !nota.trim() || !(valor >= 0 && valor <= ESCALA.maxima) || !(Number.isInteger(Number(uc)) && Number(uc) >= 0))
+    return fallo(`Completa los datos con una nota entre 0 y ${ESCALA.maxima}.`);
   try {
-    await ejecutar('UPDATE notas SET materia=?, evaluacion=?, nota=? WHERE id=?', materia.trim(), evaluacion.trim(), valor, n.id);
+    await ejecutar('UPDATE notas SET materia=?, evaluacion=?, nota=?, periodo=?, codigo=?, uc=? WHERE id=?', materia.trim(), evaluacion.trim(), valor, periodo.trim(), codigo.trim(), Number(uc), n.id);
   } catch {
     return fallo('No se pudo guardar. Revisa que ese estudiante no tenga otra nota con la misma materia y evaluación.');
   }
@@ -192,21 +201,8 @@ app.get('/notas.pdf', sesion, async (req, res) => {
   const u = req.usuario;
   const esDocente = u.rol === 'docente';
   const notas = await todos(`SELECT n.*, u.nombre, u.usuario FROM notas n JOIN usuarios u ON u.id=n.estudiante_id
-    ${esDocente ? '' : 'WHERE u.id=?'} ORDER BY u.nombre, n.materia, n.evaluacion`, ...(esDocente ? [] : [u.id]));
-  const pdf = new PDFDocument({ size: 'LETTER', margin: 50 });
-  res.attachment('notas.pdf');
-  pdf.pipe(res);
-  pdf.fontSize(18).text('Reporte de notas').fontSize(10).text(new Date().toLocaleDateString('es-VE', { timeZone: 'America/Caracas' }));
-  let actual;
-  for (const n of notas) {
-    if (n.estudiante_id !== actual) {
-      actual = n.estudiante_id;
-      pdf.moveDown().fontSize(13).text(`${n.nombre} (${n.usuario})`).moveDown(0.3);
-    }
-    pdf.fontSize(11).text(`${n.materia}, ${n.evaluacion}: ${n.nota}`);
-  }
-  if (!notas.length) pdf.moveDown().text('Todavía no hay notas cargadas.');
-  pdf.end();
+    ${esDocente ? '' : 'WHERE u.id=?'} ORDER BY u.nombre, u.id, n.periodo, n.materia, n.evaluacion`, ...(esDocente ? [] : [u.id]));
+  reportePDF(res, notas, ESCALA);
 });
 
 const formClave = (mensaje = '') => `${mensaje}<form method="post" class="ficha">
